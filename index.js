@@ -413,6 +413,33 @@ function latestRecord(root) {
 }
 
 /**
+ * 解析一个工作区的主目录。DSH 0.4.0 起 Workspace.path 已移除：工作区拥有默认环境，
+ * 主目录由 workspaceRegistry.environments.mainDirectory(defaultEnvironmentId) 读取；
+ * 更早的 DSH 仍只在 Workspace 上暴露 path，这里一并兼容。
+ * @param registry - workspaceRegistry 服务。
+ * @param workspace - registry.list() 返回的工作区实体。
+ * @returns 主目录；无法解析时返回空字符串，调用方据此跳过该工作区。
+ */
+function workspaceDirectory(registry, workspace) {
+  if (!workspace) return ''
+  // 旧版本（0.3.x 及更早）仍保留 workspace.path。
+  if (typeof workspace.path === 'string' && workspace.path) return workspace.path
+  const environments = registry?.environments
+  const environmentId = workspace.defaultEnvironmentId
+  if (!environments || typeof environmentId !== 'string' || !environmentId) return ''
+  try {
+    // mainDirectory 是 0.4.0 提供的正式读取入口；没有它时退回环境的第一个资源。
+    const directory = typeof environments.mainDirectory === 'function'
+      ? environments.mainDirectory(environmentId)
+      : environments.get?.(environmentId)?.resources?.[0]?.path
+    return typeof directory === 'string' ? directory : ''
+  } catch {
+    // 默认环境记录缺失或损坏时只跳过这一个工作区，不让整个列表失败。
+    return ''
+  }
+}
+
+/**
  * Every operation below is shared by the agent tool and the Plugins-page panel:
  * one implementation, two callers, so a repair behaves the same either way.
  * @param ctx - the plugin context, used to resolve Sessions and their mode.
@@ -433,13 +460,16 @@ function createOperations(ctx, config) {
         const registry = ctx.get?.('workspaceRegistry')
         const listed = typeof registry?.list === 'function' ? registry.list() : []
         workspaces = (Array.isArray(listed) ? listed : [])
-          .map((workspace) => ({
-            id: String(workspace?.id ?? ''),
-            title: typeof workspace?.title === 'string' && workspace.title
-              ? workspace.title
-              : String(workspace?.path ?? ''),
-            path: String(workspace?.path ?? ''),
-          }))
+          .map((workspace) => {
+            const path = workspaceDirectory(registry, workspace)
+            return {
+              id: String(workspace?.id ?? ''),
+              title: typeof workspace?.title === 'string' && workspace.title
+                ? workspace.title
+                : path,
+              path,
+            }
+          })
           .filter((workspace) => workspace.path)
       } catch {
         workspaces = []
@@ -645,45 +675,50 @@ export function apply(ctx, rawConfig = {}) {
       + 'a running workspace-write sandbox needs the Low label to keep writing, and DSH does not re-apply it. '
       + 'This tool never elevates; protected roots owned by Administrators fail with Access denied.',
     parameters: {
-      action: {
-        type: 'string',
-        required: true,
-        enum: ['scan', 'fix', 'verify', 'rollback', 'records'],
-        description: 'scan: read-only inspection. fix: restore labels. verify: re-scan. rollback: restore a record. records: list records.',
+      // ctx.tools.register 约定 parameters 为原始 JSON Schema；作者简写只有经 defineTool 才会转换。
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['scan', 'fix', 'verify', 'rollback', 'records'],
+          description: 'scan: read-only inspection. fix: restore labels. verify: re-scan. rollback: restore a record. records: list records.',
+        },
+        path: {
+          type: 'string',
+          description: 'Absolute workspace path. Defaults to the calling session\'s working directory. rollback may omit it when backupDir is given.',
+        },
+        backupDir: {
+          type: 'string',
+          description: 'Rollback record directory, for rollback only. Get one from a previous fix result or records.',
+        },
+        removeAces: {
+          type: 'boolean',
+          description: 'Also delete explicit DSH sandbox grants (S-1-4-x-y / S-1-4-x-y-1 with the sandbox grant mask) and the Everyone FILE_DELETE_CHILD deny. Defaults to the plugin config (false). Mutates DACLs and weakens a live sandbox; each removed object DACL is recorded for rollback.',
+        },
+        allFiles: {
+          type: 'boolean',
+          description: 'Scan every file, not only common executable extensions. Slower on large trees.',
+        },
+        fast: {
+          type: 'boolean',
+          description: 'Skip the pre-scan and only recursively reset the root label. Used by automatic cleanup; it never removes ACEs.',
+        },
+        force: {
+          type: 'boolean',
+          description: 'Repair even when the calling session is still workspace-write. That takes the session\'s workspace write access away and DSH does not restore it, so pass it only when the session no longer needs to write.',
+        },
+        whatIf: {
+          type: 'boolean',
+          description: 'Return the planned fix without writing a rollback record or touching any ACL.',
+        },
+        excludeDirs: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Directory names (any depth) or relative-path prefixes to skip while scanning, fixing and verifying. Defaults to the plugin config (.git, .hg, .svn); the root itself is always checked.',
+        },
       },
-      path: {
-        type: 'string',
-        description: 'Absolute workspace path. Defaults to the calling session\'s working directory. rollback may omit it when backupDir is given.',
-      },
-      backupDir: {
-        type: 'string',
-        description: 'Rollback record directory, for rollback only. Get one from a previous fix result or records.',
-      },
-      removeAces: {
-        type: 'boolean',
-        description: 'Also delete explicit DSH sandbox grants (S-1-4-x-y / S-1-4-x-y-1 with the sandbox grant mask) and the Everyone FILE_DELETE_CHILD deny. Defaults to the plugin config (false). Mutates DACLs and weakens a live sandbox; each removed object DACL is recorded for rollback.',
-      },
-      allFiles: {
-        type: 'boolean',
-        description: 'Scan every file, not only common executable extensions. Slower on large trees.',
-      },
-      fast: {
-        type: 'boolean',
-        description: 'Skip the pre-scan and only recursively reset the root label. Used by automatic cleanup; it never removes ACEs.',
-      },
-      force: {
-        type: 'boolean',
-        description: 'Repair even when the calling session is still workspace-write. That takes the session\'s workspace write access away and DSH does not restore it, so pass it only when the session no longer needs to write.',
-      },
-      whatIf: {
-        type: 'boolean',
-        description: 'Return the planned fix without writing a rollback record or touching any ACL.',
-      },
-      excludeDirs: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Directory names (any depth) or relative-path prefixes to skip while scanning, fixing and verifying. Defaults to the plugin config (.git, .hg, .svn); the root itself is always checked.',
-      },
+      required: ['action'],
+      additionalProperties: false,
     },
     output: {
       schema: {

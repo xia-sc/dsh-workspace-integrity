@@ -35,6 +35,10 @@ Windows 专用的 DSH 插件包：修复 DSH `workspace-write` 沙箱遗留在�
 | 扫描范围排除 | 默认跳过 `.git`/`.hg`/`.svn`，可按目录名或相对路径前缀配置；被排除目录在结果与记录中计数 |
 | 插件详情页设置 | 在 **Plugins** 页本插件的详情页里编辑自动清理、扫描范围与排除目录，保存后写入 `config.json` 并立即生效 |
 
+## 兼容性
+
+DSH 兼容范围由 `package.json` 的 `engines.dsh` 声明：`^0.2.3-alpha.2 || ^0.3.0-0 || ^0.4.0-0`，覆盖 0.2.3、0.3.x 与 0.4.x。0.4.0 起 DSH 移除了 `Workspace.path`，插件改为读取工作区默认环境的主目录（`workspaceRegistry.environments.mainDirectory`），旧版 DSH 继续走 `Workspace.path`。0.4.0-rc.1 已实跑验证插件挂载、`/state` 工作区列表、完整性面板、插件设置页、`workspace_integrity` 工具以及修复/校验/回滚引擎。DSH 会在安装或启动时拒绝加载不满足该范围的插件；各版本段的验证状态与依据见 [DSH 兼容矩阵](docs/COMPAT-MATRIX.md)。
+
 ## 安装
 
 ### 从 npm 安装（推荐）
